@@ -1,0 +1,35 @@
+/* Transient task-status text bubble for custom agents (Orca adapter). */
+#pet-bubble-toast {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translate(-50%, -4px);
+  max-width: calc(100% - 12px);
+  padding: 3px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.16);
+  color: #1f2937;
+  font: 600 11px/1.35 "Microsoft YaHei", "Segoe UI", sans-serif;
+  text-align: center;
+  white-space: normal;
+  word-break: break-word;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 140ms ease, transform 140ms ease;
+  z-index: 50;
+}
+
+#pet-bubble-toast.visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+@media (prefers-color-scheme: dark) {
+  #pet-bubble-toast {
+    border-color: rgba(255, 255, 255, 0.18);
+    background: rgba(24, 24, 28, 0.94);
+    color: #f4f4f5;
+  }
+}

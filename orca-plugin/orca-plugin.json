@@ -1,0 +1,24 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "orca-desktop-pet",
+  "name": "Orca Desktop Pet Bridge",
+  "version": "0.1.0",
+  "description": "Forwards Orca agent.status.changed events to the local Clawd on Desk bridge.",
+  "author": {
+    "name": "vastStage"
+  },
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.246"
+  },
+  "main": "main.mjs",
+  "capabilities": [
+    { "kind": "agent:read" }
+  ],
+  "contributes": {
+    "events": [
+      { "on": "agent.status.changed" }
+    ]
+  }
+}

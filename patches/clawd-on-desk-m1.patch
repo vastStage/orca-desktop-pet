@@ -1,0 +1,133 @@
+diff --git a/src/index.html b/src/index.html
+index 19c8a26..7d0dc5d 100644
+--- a/src/index.html
++++ b/src/index.html
+@@ -4,6 +4,7 @@
+   <meta charset="UTF-8">
+   <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; script-src 'self'; style-src 'self'; img-src 'self' file:; media-src 'self';">
+   <link rel="stylesheet" href="styles.css">
++  <link rel="stylesheet" href="pet-bubble-toast.css">
+   <title>Clawd</title>
+ </head>
+ <body>
+@@ -29,6 +30,7 @@
+       </div>
+     </div>
+   </div>
++  <div id="pet-bubble-toast" role="status" aria-live="polite"></div>
+   <script src="pet-accessory-layout.js"></script>
+   <script src="pet-accessory-mirror.js"></script>
+   <script src="pet-accessory-descriptor.js"></script>
+diff --git a/src/main.js b/src/main.js
+index a845d2b..8e024a9 100644
+--- a/src/main.js
++++ b/src/main.js
+@@ -3370,6 +3370,11 @@ const _serverCtx = {
+   isCodexPermissionInterceptEnabled: () => _runtimeAgentGate.isCodexPermissionInterceptEnabled(),
+   codexSubagentClassifier: agentRuntime.getCodexSubagentClassifier(),
+   setState,
++  showPetBubble: (payload) => {
++    if (!payload || typeof payload.text !== "string" || !payload.text.trim()) return false;
++    const durationMs = Number.isFinite(payload.durationMs) ? payload.durationMs : undefined;
++    return sendRawToRenderer("pet-bubble", { text: payload.text.trim(), durationMs });
++  },
+   updateSession: agentRuntime.updateSessionFromServer,
+   observeClaudeToolPhase: _state.observeClaudeToolPhase,
+   updateSessionMetadata: agentRuntime.updateSessionMetadataFromServer,
+diff --git a/src/preload.js b/src/preload.js
+index 7790cda..538230e 100644
+--- a/src/preload.js
++++ b/src/preload.js
+@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
+   onPetAccessorySlotsChange: (cb) => ipcRenderer.on("pet-accessory-slots-change", (_, snapshot) => cb(snapshot)),
+   // State sync from main
+   onStateChange: (callback) => ipcRenderer.on("state-change", (_, requestOrState, legacySvg) => callback(requestOrState, legacySvg)),
++  onPetBubble: (callback) => ipcRenderer.on("pet-bubble", (_, payload) => callback(payload)),
+   onKimiPermissionPulse: (callback) => ipcRenderer.on("kimi-permission-pulse", () => callback()),
+   onEyeMove: (callback) => ipcRenderer.on("eye-move", (_, dx, dy) => callback(dx, dy)),
+   onCloudlingPointer: (callback) => ipcRenderer.on("cloudling-pointer", (_, payload) => callback(payload)),
+diff --git a/src/renderer.js b/src/renderer.js
+index 9850915..7307a0c 100644
+--- a/src/renderer.js
++++ b/src/renderer.js
+@@ -2797,6 +2797,44 @@ window.electronAPI.onStateChange((requestOrState, legacySvg) => {
+   renderStateFile(requestOrState, legacySvg);
+ });
+ 
++// --- Orca adapter toast: transient task-status text bubble ---
++const petBubbleToastEl = document.getElementById("pet-bubble-toast");
++const petBubbleQueue = [];
++let petBubbleTimer = null;
++
++function showNextPetBubble() {
++  if (!petBubbleToastEl) return;
++  if (petBubbleTimer) {
++    clearTimeout(petBubbleTimer);
++    petBubbleTimer = null;
++  }
++  const next = petBubbleQueue.shift();
++  if (!next) {
++    petBubbleToastEl.classList.remove("visible");
++    petBubbleToastEl.textContent = "";
++    return;
++  }
++  petBubbleToastEl.textContent = next.text;
++  petBubbleToastEl.classList.add("visible");
++  const durationMs = Number.isFinite(next.durationMs)
++    ? Math.max(1200, Math.min(15000, next.durationMs))
++    : 6000;
++  petBubbleTimer = setTimeout(() => {
++    petBubbleTimer = null;
++    showNextPetBubble();
++  }, durationMs);
++}
++
++if (window.electronAPI && typeof window.electronAPI.onPetBubble === "function") {
++  window.electronAPI.onPetBubble((payload) => {
++    const text = payload && typeof payload.text === "string" ? payload.text.trim() : "";
++    if (!text) return;
++    if (petBubbleQueue.length >= 5) petBubbleQueue.shift();
++    petBubbleQueue.push({ text: text.slice(0, 160), durationMs: payload.durationMs });
++    if (!petBubbleTimer) showNextPetBubble();
++  });
++}
++
+ // Kimi CLI permission hold: re-trigger the current animation so it loops
+ // while the user is reviewing the permission prompt.
+ window.electronAPI.onKimiPermissionPulse(() => {
+diff --git a/src/server-route-state.js b/src/server-route-state.js
+index df97ca5..31c88d1 100644
+--- a/src/server-route-state.js
++++ b/src/server-route-state.js
+@@ -45,6 +45,7 @@ const {
+   normalizeSubagentMetadata,
+   resolveHookAgentId,
+ } = require("./server-agent-id");
++const { isCustomApplicationId } = require("./custom-applications");
+ const { resolveCodexOfficialHookState } = require("./server-codex-official-turns");
+ const { normalizeClaudePhaseId, normalizeClaudeBatchToolUseIds } = require("../hooks/claude-tool-batch");
+ const { normalizeTranscriptPath } = require("./transcript-path");
+@@ -503,6 +504,11 @@ function handleStatePost(req, res, options) {
+       // "ignore + fall back" pattern used by cwd / agent_id above.
+       const rawTitle = typeof data.session_title === "string" ? data.session_title.trim() : "";
+       const sessionTitle = rawTitle || null;
++      // Custom-agent extension: a short task-status text shown as a transient
++      // toast bubble by the pet window. Only registered custom-* agents may set it.
++      const customBubbleText = isCustomApplicationId(agentId) && typeof data.bubble_text === "string"
++        ? data.bubble_text.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 200)
++        : "";
+       // A title derived from the prompt's first line is only a fallback: flag
+       // it so the state machine never lets it displace a formal title.
+       const sessionTitleFromPrompt =
+@@ -1315,6 +1321,11 @@ function handleStatePost(req, res, options) {
+         if (grokFenceDecision && typeof grokFenceDecision.commit === "function" && sessionUpdateApplied) {
+           grokFenceDecision.commit();
+         }
++        if (customBubbleText && !effHeadless && !shouldDropForDnd() && typeof ctx.showPetBubble === "function") {
++          try {
++            ctx.showPetBubble({ text: customBubbleText, state, event, sessionId: session_id || null });
++          } catch {}
++        }
+         // Decorative only: the lifecycle update above remains authoritative.
+         // Main owns the opt-in / DND / visibility / mini / drag gate; a visual
+         // failure must never turn a valid hook state POST into a 400.

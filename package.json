@@ -1,0 +1,15 @@
+{
+  "name": "orca-desktop-pet",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Orca task-status bridge for the Clawd on Desk desktop pet",
+  "scripts": {
+    "bridge": "node src/bridge.mjs",
+    "setup:clawd": "node scripts/setup-clawd-prefs.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

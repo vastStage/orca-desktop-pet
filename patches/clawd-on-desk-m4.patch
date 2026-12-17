@@ -1,0 +1,385 @@
+diff --git a/src/dashboard-renderer.js b/src/dashboard-renderer.js
+index cc534c2..0a64fa3 100644
+--- a/src/dashboard-renderer.js
++++ b/src/dashboard-renderer.js
+@@ -1501,7 +1501,9 @@ function createCard(session, now) {
+       ? t("dashboardOpenCodexSession")
+       : focusTargetType === "dsh-desktop"
+         ? t("dashboardOpenDshDesktop")
+-        : t("dashboardJumpTerminal");
++        : focusTargetType === "orca-worktree"
++          ? t("dashboardOpenOrcaWorktree")
++          : t("dashboardJumpTerminal");
+     button.disabled = session.canFocus !== true;
+     if (button.disabled) {
+       button.title = focusUnavailableText(session);
+diff --git a/src/focus.js b/src/focus.js
+index 32ff7e5..47ad9c7 100644
+--- a/src/focus.js
++++ b/src/focus.js
+@@ -1137,6 +1137,42 @@ function orcaHandleResult(handle, match, failure) {
+   return { handle: handle || null, match: handle ? match : null, failure: failure || null };
+ }
+ 
++// Native Orca Chat sessions have no terminal pane key. Clicking one activates
++// its workspace through Orca's own CLI (`orca worktree activate`), which is a
++// documented downgrade from exact terminal-pane focus. The worktree id is
++// validated here as well as at the HTTP boundary; folder workspaces are
++// rejected because the CLI cannot activate them yet.
++const ORCA_WORKTREE_ID_RE = /^[\w-]+::.+$/;
++
++function orcaWorktreeSelector(worktreeId) {
++  if (typeof worktreeId !== "string") return null;
++  const id = worktreeId.trim();
++  if (!id || id.length > 512 || /[\0\r\n]/.test(id)) return null;
++  if (id.startsWith("folder:") || !ORCA_WORKTREE_ID_RE.test(id)) return null;
++  return `id:${id}`;
++}
++
++function scheduleOrcaWorktreeFocus(worktreeId) {
++  const selector = orcaWorktreeSelector(worktreeId);
++  if (!selector) return Promise.resolve({ ok: false, reason: "invalid-worktree-id" });
++  return new Promise((resolve) => {
++    setTimeout(() => {
++      const done = (ok, reason) => {
++        logFocusResult(`branch=orca-worktree reason=${reason}`);
++        resolve({ ok, reason });
++      };
++      runOrcaCli(["worktree", "activate", "--worktree", selector, "--json"], (err, data) => {
++        if (err && (err.message === "orca-cli-not-found" || err.message === "orca-cli-timeout")) {
++          return done(false, err.message);
++        }
++        if (err) return done(false, "orca-worktree-activate-failed");
++        if (data && data.ok === true) return done(true, "orca-worktree-activated");
++        return done(false, "orca-worktree-activate-failed");
++      });
++    }, ORCA_PANE_FOCUS_DELAY_MS);
++  });
++}
++
+ function resolveOrcaHandle(orcaPaneKey, cwd, callback) {
+   runOrcaCli(["terminal", "list", "--json"], (err, data) => {
+     // Distinguish "no CLI" and "the CLI never answered" from "no such pane":
+@@ -2593,6 +2629,7 @@ return {
+   initFocusHelper,
+   killFocusHelper,
+   focusTerminalWindow,
++  focusOrcaWorktree: scheduleOrcaWorktreeFocus,
+   focusProcessAppWindow: request => require("./process-app-focus").focusProcessAppWindow(request, {
+     execFile, platform: process.platform, windowsActivationCode: PS_FOCUS_ADDTYPE,
+   }),
+@@ -2628,6 +2665,8 @@ return {
+     buildGhosttyCwdFocusScript,
+     scheduleTmuxPaneFocus,
+     scheduleOrcaPaneFocus,
++    scheduleOrcaWorktreeFocus,
++    orcaWorktreeSelector,
+     resolveOrcaHandle,
+     normalizeOrcaPaneKey,
+     normalizeOrcaWorktreePath,
+diff --git a/src/i18n.js b/src/i18n.js
+index 9b8fb15..35b4f66 100644
+--- a/src/i18n.js
++++ b/src/i18n.js
+@@ -175,6 +175,7 @@ const i18n = {
+     dashboardOpenCodexSession: "Open Codex Session",
+     dashboardOpenCodexApp: "Open Codex",
+     dashboardOpenDshDesktop: "Open DeepSeek Harness",
++    dashboardOpenOrcaWorktree: "Open in Orca",
+     dashboardOpenCodeBuddy: "Open CodeBuddy",
+     dashboardHideSessionTitle: "Hide from Clawd. This does not close the terminal.",
+     dashboardMarkRead: "Mark read",
+@@ -724,6 +725,7 @@ const i18n = {
+     dashboardOpenCodexSession: "打开 Codex 会话",
+     dashboardOpenCodexApp: "打开 Codex",
+     dashboardOpenDshDesktop: "打开 DeepSeek Harness",
++    dashboardOpenOrcaWorktree: "打开 Orca 工作区",
+     dashboardOpenCodeBuddy: "打开 CodeBuddy",
+     dashboardHideSessionTitle: "从 Clawd 隐藏，不会关闭终端。",
+     dashboardMarkRead: "标记已读",
+@@ -1266,6 +1268,7 @@ const i18n = {
+     dashboardOpenCodexSession: "開啟 Codex 工作階段",
+     dashboardOpenCodexApp: "開啟 Codex",
+     dashboardOpenDshDesktop: "開啟 DeepSeek Harness",
++    dashboardOpenOrcaWorktree: "開啟 Orca 工作區",
+     dashboardOpenCodeBuddy: "開啟 CodeBuddy",
+     dashboardHideSessionTitle: "從 Clawd 隱藏，不會關閉終端機。",
+     dashboardMarkRead: "標記已讀",
+@@ -1807,6 +1810,7 @@ const i18n = {
+     dashboardOpenCodexSession: "Codex 세션 열기",
+     dashboardOpenCodexApp: "Codex 열기",
+     dashboardOpenDshDesktop: "DeepSeek Harness 열기",
++    dashboardOpenOrcaWorktree: "Orca에서 열기",
+     dashboardOpenCodeBuddy: "CodeBuddy 열기",
+     dashboardHideSessionTitle: "Clawd에서 숨깁니다. 터미널은 닫지 않습니다.",
+     dashboardMarkRead: "읽음 표시",
+@@ -2347,6 +2351,7 @@ const i18n = {
+     dashboardOpenCodexSession: "Codex セッションを開く",
+     dashboardOpenCodexApp: "Codex を開く",
+     dashboardOpenDshDesktop: "DeepSeek Harness を開く",
++    dashboardOpenOrcaWorktree: "Orca で開く",
+     dashboardOpenCodeBuddy: "CodeBuddy を開く",
+     dashboardHideSessionTitle: "Clawd から非表示にします。ターミナルは閉じません。",
+     dashboardMarkRead: "既読にする",
+@@ -2887,6 +2892,7 @@ const i18n = {
+     dashboardOpenCodexSession: "Abrir a sessão do Codex",
+     dashboardOpenCodexApp: "Abrir Codex",
+     dashboardOpenDshDesktop: "Abrir o DeepSeek Harness",
++    dashboardOpenOrcaWorktree: "Abrir no Orca",
+     dashboardOpenCodeBuddy: "Abrir o CodeBuddy",
+     dashboardHideSessionTitle: "Ocultar do Clawd. Isso não fecha o terminal.",
+     dashboardMarkRead: "Marcar como lida",
+@@ -3427,6 +3433,7 @@ const i18n = {
+     dashboardOpenCodexSession: "Abrir sesión de Codex",
+     dashboardOpenCodexApp: "Abrir Codex",
+     dashboardOpenDshDesktop: "Abrir DeepSeek Harness",
++    dashboardOpenOrcaWorktree: "Abrir en Orca",
+     dashboardOpenCodeBuddy: "Abrir CodeBuddy",
+     dashboardHideSessionTitle: "Ocultar de Clawd. Esto no cierra la terminal.",
+     dashboardMarkRead: "Marcar como leída",
+diff --git a/src/main.js b/src/main.js
+index 8e024a9..bafbd0f 100644
+--- a/src/main.js
++++ b/src/main.js
+@@ -2954,6 +2954,7 @@ const {
+   initFocusHelper,
+   killFocusHelper,
+   focusTerminalWindow,
++  focusOrcaWorktree,
+   focusProcessAppWindow,
+   findCodeBuddyMacApp,
+   openCodeBuddyMacApp,
+@@ -3048,6 +3049,25 @@ function focusDashboardSession(sessionId, options = {}) {
+     return true;
+   }
+ 
++  if (focusTarget.type === "orca-worktree") {
++    const worktreeId = focusEntry.orcaWorktreeId;
++    if (!worktreeId) {
++      focusLog(`focus result branch=orca-worktree reason=missing-worktree-id source=${requestSource} sid=${id}`);
++      return false;
++    }
++    focusLog(`focus request source=${requestSource} sid=${id} agent=${focusEntry.agentId || "-"} target=orca-worktree`);
++    Promise.resolve(focusOrcaWorktree(worktreeId))
++      .then((result) => {
++        if (!result || !result.ok) {
++          focusLog(`focus result branch=orca-worktree reason=${(result && result.reason) || "unknown"} source=${requestSource} sid=${id}`);
++        }
++      })
++      .catch(() => {
++        focusLog(`focus result branch=orca-worktree reason=activate-threw source=${requestSource} sid=${id}`);
++      });
++    return true;
++  }
++
+   if (focusTarget.type === "terminal") {
+     return focusTerminalSession(focusEntry, id, requestSource);
+   }
+diff --git a/src/server-route-state.js b/src/server-route-state.js
+index 31c88d1..c5cb375 100644
+--- a/src/server-route-state.js
++++ b/src/server-route-state.js
+@@ -158,6 +158,17 @@ function normalizeOrcaPaneKey(value) {
+   return /^[\w-]+:[\w-]+$/.test(text) ? text : null;
+ }
+ 
++// Custom-agent extension: the Orca worktree id for a chat session. Used only
++// as a local click-to-focus target (`orca worktree activate --worktree id:…`);
++// folder workspaces are excluded because the CLI cannot activate them yet.
++function normalizeOrcaWorktreeId(value) {
++  if (typeof value !== "string") return null;
++  const text = value.trim();
++  if (!text || text.length > 512 || /[\0\r\n]/.test(text)) return null;
++  if (text.startsWith("folder:")) return null;
++  return /^[\w-]+::.+$/.test(text) ? text : null;
++}
++
+ // herdr pane ids look like "w5:p4" (#1139); same shape check as the Orca key.
+ const normalizeHerdrPaneId = normalizeOrcaPaneKey;
+ 
+@@ -509,6 +520,11 @@ function handleStatePost(req, res, options) {
+       const customBubbleText = isCustomApplicationId(agentId) && typeof data.bubble_text === "string"
+         ? data.bubble_text.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 200)
+         : "";
++      // Custom-agent focus extension: let a chat session carry its Orca
++      // worktree id so a HUD/Dashboard/pet click can activate that workspace.
++      const customOrcaWorktreeId = isCustomApplicationId(agentId)
++        ? normalizeOrcaWorktreeId(data.orca_worktree_id)
++        : null;
+       // A title derived from the prompt's first line is only a fallback: flag
+       // it so the state machine never lets it displace a formal title.
+       const sessionTitleFromPrompt =
+@@ -1244,6 +1260,7 @@ function handleStatePost(req, res, options) {
+             tmuxSocket,
+             tmuxClient,
+             orcaPaneKey,
++            ...(customOrcaWorktreeId ? { orcaWorktreeId: customOrcaWorktreeId } : {}),
+             herdrPaneId,
+             herdrSocket,
+             agentPid: effectiveProcessMetadata.agentPid,
+diff --git a/src/session-focus.js b/src/session-focus.js
+index 51306d5..45b5f80 100644
+--- a/src/session-focus.js
++++ b/src/session-focus.js
+@@ -48,6 +48,19 @@ function hasSupportedOrcaPaneTarget(entry, options = {}) {
+   return osPlatform === "darwin" || osPlatform === "win32";
+ }
+ 
++// Native Orca Chat sessions have no terminal pane key. They can still jump to
++// their workspace through `orca worktree activate --worktree id:<worktreeId>`
++// (a documented downgrade: opens the worktree, not the exact chat tab). Folder
++// workspaces are excluded because the CLI cannot activate them yet.
++function hasSupportedOrcaWorktreeTarget(entry, options = {}) {
++  if (!entry || entry.host) return false;
++  const worktreeId = normalizeString(entry.orcaWorktreeId);
++  if (!worktreeId || worktreeId.length > 512 || worktreeId.startsWith("folder:")) return false;
++  if (!/^[\w-]+::.+$/.test(worktreeId)) return false;
++  const osPlatform = normalizeOsPlatform(options);
++  return osPlatform === "darwin" || osPlatform === "win32";
++}
++
+ // herdr (#1139) only ever ships a pane id from a hook running inside a local
+ // herdr pane (HERDR_ENV, no nested terminal, never remote; the server strips it
+ // for Remote SSH and WSL as well), and only macOS / Linux can run the CLI. The
+@@ -95,6 +108,9 @@ function getSessionFocusTarget(entry, options = {}) {
+   const hasOrcaPaneTarget = hasSupportedOrcaPaneTarget(entry, options);
+   if (entry.host && !hasOrcaPaneTarget) return { canFocus: false, type: null, url: null };
+   if (hasOrcaPaneTarget) return { canFocus: true, type: "terminal", url: null };
++  if (hasSupportedOrcaWorktreeTarget(entry, options)) {
++    return { canFocus: true, type: "orca-worktree", url: null };
++  }
+ 
+   // Ahead of the Codex Desktop deep link for the same reason as Orca: the pane id
+   // comes from the agent process's own environment, while the Desktop originator
+@@ -237,6 +253,7 @@ module.exports = {
+   getFocusableLocalHudSessionIds,
+   getSessionFocusTarget,
+   hasLinuxTabTarget,
++  hasSupportedOrcaWorktreeTarget,
+   isDshDesktopSession,
+   isFocusableLocalHudSession,
+   isKdeWaylandSession,
+diff --git a/src/state-session-snapshot.js b/src/state-session-snapshot.js
+index 7251c26..b2d5a6a 100644
+--- a/src/state-session-snapshot.js
++++ b/src/state-session-snapshot.js
+@@ -526,6 +526,8 @@ function buildSessionSnapshotEntry(id, session, sessionAliases = {}, options = {
+     // terminal-tab switch lands after the window focus is confirmed, which
+     // src/telegram-direct-send.js has to wait out before pasting.
+     orcaPaneKey: (session && session.orcaPaneKey) || null,
++    // Local click-to-focus target for Orca chat sessions (worktree activate).
++    orcaWorktreeId: (session && session.orcaWorktreeId) || null,
+     // Recalculation only needs to know a pane/tab can be selected; raw targets
+     // stay out of the snapshot.
+     hasPaneFocusTarget: hasLinuxTabTarget(session, {
+diff --git a/src/state.js b/src/state.js
+index 8bd7608..45507d8 100644
+--- a/src/state.js
++++ b/src/state.js
+@@ -2667,6 +2667,7 @@ function updateSession(sessionId, state, event, opts = {}) {
+     tmuxSocket = null,
+     tmuxClient = null,
+     orcaPaneKey = null,
++    orcaWorktreeId = null,
+     herdrPaneId = null,
+     herdrSocket = null,
+     agentPid = null,
+@@ -2847,6 +2848,7 @@ function updateSession(sessionId, state, event, opts = {}) {
+       const srcOrcaPaneKey = processMetadata.identityChanged && !orcaPaneKey
+         ? null
+         : mergeOrcaPaneKey(orcaPaneKey, existing, event, { sourcePid, wtHwnd });
++      const srcOrcaWorktreeId = orcaWorktreeId || (existing && existing.orcaWorktreeId) || null;
+       const srcHerdr = mergeHerdrPane(herdrPaneId, herdrSocket, existing, event, { sourcePid, wtHwnd }, processMetadata.identityChanged);
+       const srcAgentPid = processMetadata.agentPid;
+       const srcAgentId = resolveIncomingAgentId(existing, agentId, agentIdDefaulted);
+@@ -2892,6 +2894,7 @@ function updateSession(sessionId, state, event, opts = {}) {
+         tmuxSocket: srcTmuxSocket,
+         tmuxClient: srcTmuxClient,
+         orcaPaneKey: srcOrcaPaneKey,
++        orcaWorktreeId: srcOrcaWorktreeId,
+         herdrPaneId: srcHerdr.herdrPaneId,
+         herdrSocket: srcHerdr.herdrSocket,
+         agentPid: srcAgentPid,
+@@ -3001,6 +3004,7 @@ function updateSession(sessionId, state, event, opts = {}) {
+   const srcOrcaPaneKey = processMetadata.identityChanged && !orcaPaneKey
+     ? null
+     : mergeOrcaPaneKey(orcaPaneKey, existing, event, { sourcePid, wtHwnd });
++  const srcOrcaWorktreeId = orcaWorktreeId || (existing && existing.orcaWorktreeId) || null;
+   const srcHerdr = mergeHerdrPane(herdrPaneId, herdrSocket, existing, event, { sourcePid, wtHwnd }, processMetadata.identityChanged);
+   const srcAgentPid = processMetadata.agentPid;
+   const srcAgentId = resolveIncomingAgentId(existing, agentId, agentIdDefaulted);
+@@ -3393,7 +3397,7 @@ function updateSession(sessionId, state, event, opts = {}) {
+     opencodeAttachUrl === undefined && existing && existing.opencodeAttachSource === attachSource
+       ? existing.opencodeAttachUrl : opencodeAttachUrl
+   ) : null;
+-  const base = { opencodeAttachUrl: attachUrl, opencodeAttachSource: attachSource, sourcePid: srcPid, wtHwnd: srcWtHwnd, cwd: srcCwd, editor: srcEditor, pidChain: srcPidChain, tmuxSocket: srcTmuxSocket, tmuxClient: srcTmuxClient, orcaPaneKey: srcOrcaPaneKey, herdrPaneId: srcHerdr.herdrPaneId, herdrSocket: srcHerdr.herdrSocket, agentPid: srcAgentPid, agentId: srcAgentId, profileId: (existing && existing.profileId) || profileId || "local", rawSessionId: (existing && existing.rawSessionId) || rawSessionId || sessionId, sessionAutomationIdentity: srcSessionAutomationIdentity, host: srcHost, wslDistro: srcWslDistro, claudeConfigDir: srcClaudeConfigDir, claudeEntrypoint: srcClaudeEntrypoint, headless: srcHeadless, platform: srcPlatform, model: srcModel, provider: srcProvider, codexOriginator: srcCodexOriginator, codexSource: srcCodexSource, codexClientEphemeral: mergeCodexClientEphemeral(existing, opts), codebuddyClient: srcCodebuddyClient, dshCarrier: srcDshCarrier, ghosttyTerminalId: srcGhosttyTerminalId, sessionTitle: srcSessionTitle, sessionTitleFromPrompt: srcSessionTitleFromPrompt, contextUsage: srcContextUsage, contextUsageOrigin: srcContextUsageOrigin, planProgress: srcPlanProgress, planProgressSource: srcPlanProgressSource, metadataUpdatedAt: srcMetadataUpdatedAt, assistantLastOutput: srcAssistantLastOutput, assistantLastOutputTruncated: srcAssistantLastOutputTruncated, lastToolName: srcToolName, transcriptPath: srcTranscriptPath, recentEvents, pidReachable, lastToolBoundaryAt: srcLastToolBoundaryAt, lastStopAt: srcLastStopAt, awaitingInputSinceStop: resolveAwaitingInputSinceStop(existing, event), muteNotificationSound: state === "notification" && muteNotificationSound === true, claudeBackgroundSubagentHoldAt };
++  const base = { opencodeAttachUrl: attachUrl, opencodeAttachSource: attachSource, sourcePid: srcPid, wtHwnd: srcWtHwnd, cwd: srcCwd, editor: srcEditor, pidChain: srcPidChain, tmuxSocket: srcTmuxSocket, tmuxClient: srcTmuxClient, orcaPaneKey: srcOrcaPaneKey, orcaWorktreeId: srcOrcaWorktreeId, herdrPaneId: srcHerdr.herdrPaneId, herdrSocket: srcHerdr.herdrSocket, agentPid: srcAgentPid, agentId: srcAgentId, profileId: (existing && existing.profileId) || profileId || "local", rawSessionId: (existing && existing.rawSessionId) || rawSessionId || sessionId, sessionAutomationIdentity: srcSessionAutomationIdentity, host: srcHost, wslDistro: srcWslDistro, claudeConfigDir: srcClaudeConfigDir, claudeEntrypoint: srcClaudeEntrypoint, headless: srcHeadless, platform: srcPlatform, model: srcModel, provider: srcProvider, codexOriginator: srcCodexOriginator, codexSource: srcCodexSource, codexClientEphemeral: mergeCodexClientEphemeral(existing, opts), codebuddyClient: srcCodebuddyClient, dshCarrier: srcDshCarrier, ghosttyTerminalId: srcGhosttyTerminalId, sessionTitle: srcSessionTitle, sessionTitleFromPrompt: srcSessionTitleFromPrompt, contextUsage: srcContextUsage, contextUsageOrigin: srcContextUsageOrigin, planProgress: srcPlanProgress, planProgressSource: srcPlanProgressSource, metadataUpdatedAt: srcMetadataUpdatedAt, assistantLastOutput: srcAssistantLastOutput, assistantLastOutputTruncated: srcAssistantLastOutputTruncated, lastToolName: srcToolName, transcriptPath: srcTranscriptPath, recentEvents, pidReachable, lastToolBoundaryAt: srcLastToolBoundaryAt, lastStopAt: srcLastStopAt, awaitingInputSinceStop: resolveAwaitingInputSinceStop(existing, event), muteNotificationSound: state === "notification" && muteNotificationSound === true, claudeBackgroundSubagentHoldAt };
+   // Desktop apps can reopen a previous conversation on launch, so a start event
+   // (see SESSION_START_EVENTS — "SessionStart", Copilot's raw "sessionStart",
+   // Kiro's "agentSpawn") only means "opened" — not "used". A repeated start does
+diff --git a/test/focus-orca.test.js b/test/focus-orca.test.js
+index b60549f..2b4bf6c 100644
+--- a/test/focus-orca.test.js
++++ b/test/focus-orca.test.js
+@@ -1039,4 +1039,34 @@ describe("Orca focus wiring", () => {
+       assert.ok(src.includes(needle), `${rel} must carry the pane key: ${needle}`);
+     }
+   });
++
++  it("activates an Orca chat worktree with a validated id selector", async () => {
++    const WORKTREE_ID = "daa0cc08-1589-4523-8be4-9565e4825006::C:/work/app";
++    const calls = [];
++    const mock = (cmd, args, options, cb) => {
++      if (typeof options === "function") cb = options;
++      calls.push({ cmd, args: [...args] });
++      cb(null, JSON.stringify({ ok: true, result: { activated: true } }), "");
++    };
++    const { initFocus, cleanup } = loadFocusWithMock(mock, { platform: "win32" });
++    try {
++      const logs = [];
++      const api = initFocus({ focusLog: (m) => logs.push(String(m)) });
++      const t = api.__test;
++      assert.strictEqual(t.orcaWorktreeSelector(WORKTREE_ID), `id:${WORKTREE_ID}`);
++      assert.strictEqual(t.orcaWorktreeSelector("folder:abc"), null);
++      assert.strictEqual(t.orcaWorktreeSelector("not-a-worktree"), null);
++      const outcome = await t.scheduleOrcaWorktreeFocus(WORKTREE_ID);
++      assert.deepStrictEqual(outcome, { ok: true, reason: "orca-worktree-activated" });
++      assert.deepStrictEqual(calls.map((c) => [c.cmd, c.args]), [[
++        "orca", ["worktree", "activate", "--worktree", `id:${WORKTREE_ID}`, "--json"],
++      ]]);
++      assert.ok(logs.some((l) => l.includes("branch=orca-worktree reason=orca-worktree-activated")));
++      const bad = await t.scheduleOrcaWorktreeFocus("folder:abc");
++      assert.deepStrictEqual(bad, { ok: false, reason: "invalid-worktree-id" });
++      assert.strictEqual(calls.length, 1);
++    } finally {
++      cleanup();
++    }
++  });
+ });
+diff --git a/test/session-focus.test.js b/test/session-focus.test.js
+index 05325db..1e45d30 100644
+--- a/test/session-focus.test.js
++++ b/test/session-focus.test.js
+@@ -410,4 +410,22 @@ describe("session focus helpers", () => {
+       }).canFocus, false, String(version));
+     }
+   });
++
++  it("derives Orca worktree targets for local custom chat sessions only", () => {
++    const worktreeId = "daa0cc08-1589-4523-8be4-9565e4825006::C:/work/app";
++    const chat = { id: "chat-1", agentId: "custom-orca-01ccfe762048", orcaWorktreeId: worktreeId };
++    const target = { canFocus: true, type: "orca-worktree", url: null };
++    const unavailable = { canFocus: false, type: null, url: null };
++
++    assert.deepStrictEqual(getSessionFocusTarget(chat, { osPlatform: "win32" }), target);
++    assert.deepStrictEqual(getSessionFocusTarget(chat, { osPlatform: "darwin" }), target);
++    assert.deepStrictEqual(getSessionFocusTarget(chat, { osPlatform: "linux" }), unavailable);
++    assert.deepStrictEqual(getSessionFocusTarget({ ...chat, platform: "webui" }, { osPlatform: "win32" }), unavailable);
++    assert.deepStrictEqual(getSessionFocusTarget({ ...chat, host: "remote-box" }, { osPlatform: "win32" }), unavailable);
++    assert.deepStrictEqual(getSessionFocusTarget({ ...chat, orcaWorktreeId: "folder:abc" }, { osPlatform: "win32" }), unavailable);
++    // A terminal pane key still owns exact-pane focus when both are present.
++    assert.deepStrictEqual(getSessionFocusTarget({ ...chat, orcaPaneKey: "tab-1:leaf-1" }, { osPlatform: "win32" }), {
++      canFocus: true, type: "terminal", url: null,
++    });
++  });
+ });
